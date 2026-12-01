@@ -5,6 +5,29 @@ async function al(env,who,action,detail=''){await env.DZH_KV.put('dzh_log:'+Date
 async function keyLog(env,key,who,action,detail=''){try{await env.DZH_KV.put('keylog:'+key+':'+Date.now()+':'+gk(4),JSON.stringify({key,who,action,detail,ts:Date.now()}),{expirationTtl:7776000});}catch(e){}}
 function keyHistoryEsc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 async function hmacHex(secret,msg){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);const sig=await crypto.subtle.sign('HMAC',k,new TextEncoder().encode(msg));return[...new Uint8Array(sig)].map(b=>b.toString(16).padStart(2,'0')).join('');}
+// Firma Ed25519 con la privada raw (32 bytes) guardada en env.DZ_ED25519_PRIV
+// como base64. El cliente verifica con la pública de 32 bytes hardcodeada
+// (obfuscada) en el shield. Si no hay privada configurada, retorna '' y el
+// cliente seguirá aceptando por compatibilidad. Importa como PKCS8 para que
+// WebCrypto reconozca Ed25519; el prefijo DER es fijo (16 bytes) + 32 de seed.
+function b64ToU8(b64){const bin=atob(b64);const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
+function u8ToB64(u8){let bin='';for(let i=0;i<u8.length;i++)bin+=String.fromCharCode(u8[i]);return btoa(bin);}
+const ED25519_PKCS8_PREFIX=new Uint8Array([0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x04,0x22,0x04,0x20]);
+let __ed25519_key_cache=null;
+async function ed25519Sign(env,msg){
+  try{
+    if(!env.DZ_ED25519_PRIV)return '';
+    if(!__ed25519_key_cache){
+      const seed=b64ToU8(env.DZ_ED25519_PRIV);
+      if(seed.length!==32)return '';
+      const pkcs8=new Uint8Array(ED25519_PKCS8_PREFIX.length+32);
+      pkcs8.set(ED25519_PKCS8_PREFIX,0);pkcs8.set(seed,ED25519_PKCS8_PREFIX.length);
+      __ed25519_key_cache=await crypto.subtle.importKey('pkcs8',pkcs8,{name:'Ed25519'},false,['sign']);
+    }
+    const sig=await crypto.subtle.sign({name:'Ed25519'},__ed25519_key_cache,new TextEncoder().encode(msg));
+    return u8ToB64(new Uint8Array(sig));
+  }catch(e){return '';}
+}
 async function deviceFP(hwid,dev){const raw=hwid+'|'+((dev&&dev.model)||'');const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw));return[...new Uint8Array(buf)].slice(0,16).map(b=>b.toString(16).padStart(2,'0')).join('');}
 async function freezeStart(env){try{const cur=await env.DZH_KV.get('freeze_since');if(!cur)await env.DZH_KV.put('freeze_since',String(Date.now()));}catch(e){}}
 async function freezeEnd(env){try{const since=parseInt(await env.DZH_KV.get('freeze_since')||'0',10);if(!since)return;const stillMaint=(await env.DZH_KV.get('dzh_maintenance'))==='1';const stillKill=(await env.DZH_KV.get('dzh_killswitch'))==='1';if(stillMaint||stillKill)return;const downMs=Date.now()-since;if(downMs>0){let cursor;do{const page=await env.DZH_KV.list({prefix:'dzh_key:',limit:1000,cursor});for(const k of page.keys){const r=await env.DZH_KV.get(k.name);if(!r)continue;const d=JSON.parse(r);if(d.activated&&d.lastFreezeApplied!==since){d.activated=d.activated+downMs;d.lastFreezeApplied=since;await env.DZH_KV.put(k.name,JSON.stringify(d));}}cursor=page.list_complete?undefined:page.cursor;}while(cursor);}await env.DZH_KV.delete('freeze_since');}catch(e){}}
@@ -2711,6 +2734,7 @@ async function appChk(req,env){
   const expire=d.activated+durationSecondsOf(d)*1000;
   const secret=env.DZ_SIGN_SECRET||'';
   const signature=await hmacHex(secret,key+'|'+rem+'|'+expire);
+  const ed25519=await ed25519Sign(env,key+'|'+rem+'|'+expire);
   const resource_key=await hmacHex(secret,'res:'+key);
   let notice=(d.notice||'').toString();
   if(!notice){try{const g=await env.DZH_KV.get('global_notice');if(g)notice=g;}catch(e){}}
@@ -2738,7 +2762,7 @@ async function appChk(req,env){
   }}}catch(e){modes=null;}}
   const client_session=await issueClientSession(env,key,hwid,appBuild,(req.headers.get('X-DZ-Installation')||''),req.headers.get('CF-Connecting-IP')||'');
   try{await env.DZH_KV.put('chklog:'+Date.now()+':'+gk(4),JSON.stringify({ts:Date.now(),kp:key.slice(0,4),tier,build:appBuild,modeCount:modes?modes.length:0,allModes:modes?modes.map(m=>({id:m.id,bundle:m.bundle,enabled:m.enabled,enabledMax:m.enabledMax,enabledNormal:m.enabledNormal,accessTier:m.accessTier})):[],ses:!!client_session}),{expirationTtl:3600});}catch(e){}
-  return Response.json({success:true,message:'Login successful.',notice,remaining_seconds:rem,data:{container_access_ready:true,remaining_seconds:rem,expire,token:'',resource_key,tier,modes,client_session,country:(req.cf&&req.cf.country)||null},signature},{headers:h});
+  return Response.json({success:true,message:'Login successful.',notice,remaining_seconds:rem,data:{container_access_ready:true,remaining_seconds:rem,expire,token:'',resource_key,tier,modes,client_session,country:(req.cf&&req.cf.country)||null},signature,ed25519},{headers:h});
 }
 async function appUpd(){return Response.json({success:true,message:'Device updated.',user_data:{phone:'any',ios:'any',remaining_seconds:999999}},{headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':'*'}});
 }
