@@ -2348,7 +2348,10 @@ ${rows?`<table><thead><tr><th>Usuario</th><th>Rol</th><th>IP</th><th>Dispositivo
         }
         await env.DZH_KV.put('dzh_app_modes',JSON.stringify(toSave));
         await al(env,me,'save_app_modes',bad.length?('parcial, omitidos: '+bad.join(' ')):'ok');
-        return cachePg(env,me,bad.length?('⚠ Guardado parcial. Modos con datos invalidos omitidos: '+bad.join(', ')):'✓ Modos guardados');
+        // Pasar toSave como override: KV es eventualmente consistente y una
+        // lectura inmediata post-write devuelve el valor viejo, por eso la
+        // palomita volvia a salir desmarcada al re-renderizar.
+        return cachePg(env,me,bad.length?('⚠ Guardado parcial. Modos con datos invalidos omitidos: '+bad.join(', ')):'✓ Modos guardados',toSave);
       }
       if(action==='save_destinations'){
         const normal=(f.get('freeFire')||'').trim(),max=(f.get('freeFireMax')||'').trim();
