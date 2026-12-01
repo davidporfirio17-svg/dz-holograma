@@ -2288,8 +2288,8 @@ ${rows?`<table><thead><tr><th>Usuario</th><th>Rol</th><th>IP</th><th>Dispositivo
         const sharedPath=enteredMax||enteredNormal;
         const pathMax=routeMode==='custom'?(enteredMax||sharedPath||null):null;
         const pathNormal=routeMode==='custom'?(enteredNormal||sharedPath||null):null;
-        const safeLabel=/^[\p{L}\p{N} %_().+\-]{1,40}$/u;
-        if(!safeLabel.test(label))return cachePg(env,me,'Nombre visible inválido.');
+        const safeLabel=/^[^\u0000-\u001f\u007f-\u009f]{1,40}$/;
+        if(!safeLabel.test(label))return cachePg(env,me,'Nombre visible inválido (solo caracteres visibles, max 40).');
         const current=await modeDefinitions(env);
         const id=(requestedId||label).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'').replace(/_ff$/,'').slice(0,32);
         if(!id)return cachePg(env,me,'Escribe un nombre visible válido para generar el ID interno.');
@@ -2322,11 +2322,33 @@ ${rows?`<table><thead><tr><th>Usuario</th><th>Rol</th><th>IP</th><th>Dispositivo
           const rawHoloTier=f.get('holoTier_'+m.id);
           const holoTier=['none','all','reseller','owner'].includes(rawHoloTier)?rawHoloTier:(m.holoTier||'none');
           return {id:m.id,label:(f.get('label_'+m.id)||m.label||'').toString().trim().slice(0,40),enabled:enabledMax||enabledNormal,enabledMax,enabledNormal,accessTier:f.get('accessTier_'+m.id)==='pro'?'pro':'basic',holoTier,oneTime:m.oneTime===true,consumed:false,bundle:f.getAll('bundle_'+m.id).includes('1'),pathMax:rawMax?(safeModePath(rawMax)?rawMax:null):(m.pathMax||null),pathNormal:rawNormal?(safeModePath(rawNormal)?rawNormal:null):(m.pathNormal||null),noticeTitle:(f.get('noticeTitle_'+m.id)||m.noticeTitle||'').toString().trim().slice(0,60),noticeBody:(f.get('noticeBody_'+m.id)||m.noticeBody||'').toString().trim().slice(0,240),noticeLevel:['green','yellow','red'].includes(f.get('noticeLevel_'+m.id))?f.get('noticeLevel_'+m.id):(m.noticeLevel||'yellow'),noticeEnabled:f.getAll('noticeEnabled_'+m.id).includes('1')};});
-        const safeLabel=/^[\p{L}\p{N} %_().+\-]{1,40}$/u;
-        if(modes.some(m=>!safeLabel.test(m.label)||!m.noticeTitle||!m.noticeBody||(m.pathMax&&!safeModePath(m.pathMax))||(m.pathNormal&&!safeModePath(m.pathNormal))))return cachePg(env,me,'Completa correctamente los datos del modo.');
-        await env.DZH_KV.put('dzh_app_modes',JSON.stringify(modes));
-        await al(env,me,'save_app_modes','three_modes');
-        return cachePg(env,me,'✓ Modos guardados');
+        // Permitir labels con cualquier caracter visible hasta 40 chars: antes la
+        // regex solo aceptaba L/N + algunos signos, asi que un emoji o una barra
+        // en un modo (no necesariamente el editado) rompia TODA la operacion de
+        // guardado. Ahora validamos por modo y saltamos los invalidos, reportando
+        // exactamente cual fallo.
+        const safeLabel=/^[^\u0000-\u001f\u007f-\u009f]{1,40}$/;
+        const toSave=[];
+        const bad=[];
+        for(const m of modes){
+          const problems=[];
+          if(!safeLabel.test(m.label))problems.push('label');
+          if(!m.noticeTitle)problems.push('titulo-anuncio');
+          if(!m.noticeBody)problems.push('texto-anuncio');
+          if(m.pathMax&&!safeModePath(m.pathMax))problems.push('ruta-max');
+          if(m.pathNormal&&!safeModePath(m.pathNormal))problems.push('ruta-normal');
+          if(problems.length){
+            // Modo invalido: conservar valores PREVIOS del KV para no perderlo.
+            const prev=current.find(c=>c.id===m.id);
+            if(prev)toSave.push(prev);
+            bad.push(m.id+'('+problems.join(',')+')');
+          }else{
+            toSave.push(m);
+          }
+        }
+        await env.DZH_KV.put('dzh_app_modes',JSON.stringify(toSave));
+        await al(env,me,'save_app_modes',bad.length?('parcial, omitidos: '+bad.join(' ')):'ok');
+        return cachePg(env,me,bad.length?('⚠ Guardado parcial. Modos con datos invalidos omitidos: '+bad.join(', ')):'✓ Modos guardados');
       }
       if(action==='save_destinations'){
         const normal=(f.get('freeFire')||'').trim(),max=(f.get('freeFireMax')||'').trim();
