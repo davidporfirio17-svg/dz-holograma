@@ -1608,6 +1608,49 @@ export default {async fetch(req,env,ctx){let errorSession=null;try{
     return Response.json({success:true,items},{headers:h});
   }
 
+  // ── /internal/holo-catalog: catálogo COMPLETO de hologramas para que el Worker
+  // dz principal lo consuma. Autenticado con el secret DZ_INTERNAL_SECRET
+  // (configurado via `wrangler secret put DZ_INTERNAL_SECRET`). NO hace auth de
+  // keys ni filtra por tier — es un "dumb catalog". El dz principal se encarga
+  // de filtrar según el holoTier del modo + los flags dzh_holoAdmin/dzh_holoAccess
+  // de la key. Esto mantiene toda la logica de tier en dz principal, dz-holograma
+  // solo entrega datos.
+  if(path==='/internal/holo-catalog'){
+    const h={'Content-Type':'application/json','Cache-Control':'no-store'};
+    const sent=(req.headers.get('x-dzh-secret')||'').trim();
+    const expected=(env.DZ_INTERNAL_SECRET||'').trim();
+    if(!expected||!sent||sent.length!==expected.length)return new Response('forbidden',{status:403,headers:h});
+    let diff=0;for(let i=0;i<sent.length;i++)diff|=sent.charCodeAt(i)^expected.charCodeAt(i);
+    if(diff!==0)return new Response('forbidden',{status:403,headers:h});
+
+    const base=url.origin;
+    const modes=await modeDefinitions(env);
+    // Obtiene qué modos tienen preview subido en una sola llamada a KV.
+    const previewMetas=await Promise.all(modes.map(m=>env.DZH_KV.get('dzh_preview_meta:'+m.id)));
+
+    const items=modes.map((m,i)=>({
+      id:m.id,
+      label:m.label,
+      enabled:m.enabled,
+      enabledNormal:m.enabledNormal,
+      enabledMax:m.enabledMax,
+      accessTier:m.accessTier,
+      // Tier de holograma — cómo dz principal debe filtrarlo:
+      //   'none'     → no es holograma, no debe aparecer en /holo-modes
+      //   'all'      → todas las keys lo ven
+      //   'reseller' → keys con dzh_holoAccess O dzh_holoAdmin lo ven
+      //   'owner'    → solo keys con dzh_holoAdmin lo ven
+      holoTier:m.holoTier||'none',
+      oneTime:m.oneTime,
+      noticeTitle:m.noticeTitle,
+      noticeBody:m.noticeBody,
+      noticeLevel:m.noticeLevel,
+      noticeEnabled:m.noticeEnabled,
+      imageUrl:previewMetas[i]?(base+'/preview/'+m.id):null,
+    }));
+    return Response.json({success:true,items},{headers:h});
+  }
+
   if(path.startsWith('/avatar/')){
     const slot=decodeURIComponent(path.slice('/avatar/'.length));
     if(await slotIsAllowed(env,slot))return serveCache(req,env,slot,ctx);
