@@ -1580,39 +1580,18 @@ export default {async fetch(req,env,ctx){let errorSession=null;try{
     }});
   }
 
-  // ── /holo-modes: catálogo de modos + imageUrl para la IPA.
-  // Autenticado con X-DZ-Key (mismo header que /check) — devuelve solo los
-  // modos a los que la key tiene acceso y con su URL de preview si existe.
-  if(path==='/holo-modes'){
-    const h={'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Cache-Control':'no-store'};
-    const key=(req.headers.get('X-DZ-Key')||'').trim().toUpperCase();
-    const hwid=(req.headers.get('X-DZ-HWID')||'').trim();
-    if(!key)return Response.json({success:false,error:'no_key'},{status:401,headers:h});
-    const raw=await env.DZH_KV.get('dzh_key:'+key);
-    if(!raw)return Response.json({success:false,error:'invalid'},{status:401,headers:h});
-    const d=JSON.parse(raw);
-    if(d.paused)return Response.json({success:false,error:'paused'},{status:403,headers:h});
-    if(secondsLeft(d)<=0)return Response.json({success:false,error:'expired'},{status:403,headers:h});
-    const modes=await modeDefinitions(env);
+  // ── /preview-list: mini-catálogo público consultado por el Worker dz principal
+  // para enriquecer su propio /holo-modes con imageUrl. Sin auth, cache 30s —
+  // solo devuelve qué modo tiene preview, no sirve la imagen ni data privada.
+  if(path==='/preview-list'){
+    const h={'Content-Type':'application/json','Access-Control-Allow-Origin':'*','Cache-Control':'public, max-age=30'};
+    const list=await env.DZH_KV.list({prefix:'dzh_preview_meta:'});
     const base=url.origin;
-    // Lee la metadata de cada preview para saber si tiene imagen.
-    const metas=await Promise.all(modes.map(m=>env.DZH_KV.get('dzh_preview_meta:'+m.id)));
-    const payload=[];
-    for(let i=0;i<modes.length;i++){
-      const m=modes[i];
-      if(!m.enabled)continue;
-      if(m.accessTier==='pro'&&(d.tier||'basic')!=='pro')continue;
-      const hasPreview=!!metas[i];
-      payload.push({
-        id:m.id,label:m.label,enabled:m.enabled,
-        enabledNormal:m.enabledNormal,enabledMax:m.enabledMax,
-        accessTier:m.accessTier,oneTime:m.oneTime,
-        noticeTitle:m.noticeTitle,noticeBody:m.noticeBody,
-        noticeLevel:m.noticeLevel,noticeEnabled:m.noticeEnabled,
-        imageUrl:hasPreview?(base+'/preview/'+m.id):null,
-      });
-    }
-    return Response.json({success:true,modes:payload},{headers:h});
+    const items=list.keys.map(k=>{
+      const id=k.name.slice('dzh_preview_meta:'.length);
+      return {id,imageUrl:base+'/preview/'+id};
+    });
+    return Response.json({success:true,items},{headers:h});
   }
 
   if(path.startsWith('/avatar/')){
